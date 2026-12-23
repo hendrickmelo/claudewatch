@@ -645,5 +645,56 @@ check("title shows the tightest weekly limit", "24%" in binding_title, True)
 check("title counts down in days", "\u21bb1d23h" in binding_title, True)
 check("title falls back to the account-wide limit", "16%" in title_for(16, []), True)
 
+# ── 10. Tooltip is never replaced while on screen ─────────────────────────────
+
+print("\n── Tooltip updates (_apply_tooltip) ──")
+
+
+class _FakeButton:
+    def __init__(self):
+        self.tooltips = []
+
+    def setToolTip_(self, text):
+        self.tooltips.append(text)
+
+
+def tooltips_set(visible_per_poll, minutes_ago_per_poll):
+    """Poll once per entry and return every tooltip pushed to the menubar item."""
+    instance = app.ClaudeWatchApp()
+    button = _FakeButton()
+    instance._nsapp = type("FakeNSApp", (), {"nsstatusitem": type("Item", (), {"button": lambda self: button})()})()
+    now = time.time()
+    latest = {
+        "rate_limits": {"seven_day": {"used_percentage": 29, "resets_at": now + 5 * 86400}},
+        "per_model": [],
+        "_mtime": now,
+    }
+    original = app.tooltip_on_screen
+    try:
+        for visible, minutes_ago in zip(visible_per_poll, minutes_ago_per_poll):
+            app.tooltip_on_screen = lambda visible=visible: visible
+            instance._last_api_success = now - minutes_ago * 60
+            instance._update_rate_limits(latest, now, now)
+    finally:
+        app.tooltip_on_screen = original
+    return button.tooltips
+
+
+check(
+    "unchanged text is set once, not on every poll",
+    tooltips_set([False] * 3, [2, 2, 2]),
+    ["Last updated 2m ago"],
+)
+check(
+    "new text is held back while a tooltip is showing",
+    tooltips_set([False, True, True], [2, 3, 4]),
+    ["Last updated 2m ago"],
+)
+check(
+    "held text lands once the tooltip is gone",
+    tooltips_set([False, True, False], [2, 3, 4]),
+    ["Last updated 2m ago", "Last updated 4m ago"],
+)
+
 print()
 sys.exit(1 if _failures else 0)

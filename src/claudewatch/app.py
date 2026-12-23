@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import rumps
+from AppKit import NSApplication
 
 CLAUDE_DIR = Path.home() / ".claude"
 SESSIONS_DIR = CLAUDE_DIR / "sessions"
@@ -436,6 +437,12 @@ def format_pct(value: object) -> str:
     return str(value)
 
 
+def tooltip_on_screen() -> bool:
+    """Whether AppKit is currently showing one of this app's tooltips."""
+    windows = NSApplication.sharedApplication().windows()
+    return any(w.isVisible() and "ToolTip" in w.className() for w in windows)
+
+
 def format_time_ago(seconds: float) -> str:
     """Format seconds into a 'time ago' string."""
     if seconds < 60:
@@ -786,6 +793,7 @@ class ClaudeWatchApp(rumps.App):
         # per-model rows underneath.
         self._rate_7d_key = "7-day: --"
         self._model_keys: list[str] = []
+        self._tooltip = ""
         self.last_updated = rumps.MenuItem("Last updated: --", callback=None)
         self.status_item = rumps.MenuItem(
             "✅ All Systems Operational",
@@ -1087,14 +1095,7 @@ class ClaudeWatchApp(rumps.App):
             tooltip = f"Stale \u2014 last updated {ago}" if is_stale else f"Last updated {ago}"
         else:
             tooltip = "No successful API fetch yet"
-        # `_menuitem` is private rumps state; guard in case it's renamed or
-        # not yet attached, matching the nsstatusitem guard below.
-        with contextlib.suppress(AttributeError):
-            self.rate_7d._menuitem.setToolTip_(tooltip)
-
-        # Status bar tooltip (hover the menubar item itself)
-        with contextlib.suppress(AttributeError):
-            self._nsapp.nsstatusitem.button().setToolTip_(tooltip)
+        self._apply_tooltip(tooltip)
 
         # Status item
         incidents = cs.get("incidents", [])
@@ -1113,6 +1114,25 @@ class ClaudeWatchApp(rumps.App):
         # "Last updated" uses the most recent activity (status OR transcript)
         age = now - latest_activity if latest_activity > 0 else now - latest["_mtime"]
         self.last_updated.title = f"Last active: {format_time_ago(age)}"
+
+    def _apply_tooltip(self, tooltip: str) -> None:
+        """Set the hover text on the 7-day row and the menubar item.
+
+        Replacing a tooltip while it is on screen makes AppKit lose track of
+        it, leaving it stuck following the pointer. Hold the new text until
+        the tooltip is gone; the next poll applies it.
+        """
+        if tooltip == self._tooltip or tooltip_on_screen():
+            return
+        # `_menuitem` is private rumps state; guard in case it's renamed or
+        # not yet attached, matching the nsstatusitem guard below.
+        with contextlib.suppress(AttributeError):
+            self.rate_7d._menuitem.setToolTip_(tooltip)
+        # Status bar tooltip (hover the menubar item itself). `_nsapp` only
+        # exists once the app is running, so an early call is retried.
+        with contextlib.suppress(AttributeError):
+            self._nsapp.nsstatusitem.button().setToolTip_(tooltip)
+            self._tooltip = tooltip
 
     def _update_model_rows(self, models: list[dict], is_stale: bool, now: float):
         """Rebuild the per-model weekly rows sitting beneath the 7-day figure.
